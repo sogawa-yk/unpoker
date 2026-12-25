@@ -1,5 +1,5 @@
 // 画面用の小さな計算（core の役判定を使う）
-import { evaluate, handName, type Card, type GameView, type HandScore, type SeatView } from '@unpoker/core';
+import { evaluate, handName, type Card, type GameRecord, type GameView, type HandScore, type SeatView } from '@unpoker/core';
 
 /** 見えている札だけで、その席が今作れている一番強い役（公開フェーズの途中経過。ux.md 3 章） */
 export function visibleBest(seat: SeatView, board: (Card | null)[]): { score: HandScore; name: string } | null {
@@ -163,3 +163,65 @@ export function challengeHands(g: GameView, board: Card[]): { seat: number; role
 /** 追加めくりと AI 相談に使える額と、その呼び名（前払い制ならクレジット、そうでなければ持ち点。B-11） */
 export const walletOf = (me: SeatView): { amount: number; label: string } =>
   me.credit !== null && me.credit !== undefined ? { amount: me.credit, label: 'クレジット' } : { amount: me.stack, label: '持ち点' };
+
+/** 役を作っている 5 枚（場札 5 枚と自分の 2 枚の中から）。結果の画面で光らせる */
+export function bestFive(board: readonly Card[], pair: readonly Card[]): Card[] {
+  const all = [...board, ...pair];
+  const top = evaluate(all);
+  // 7 枚から外す 2 枚を総当たり（21 通り）。自分の札を使う形を優先する
+  let best: Card[] = [];
+  let own = -1;
+  for (let i = 0; i < all.length; i++)
+    for (let j = i + 1; j < all.length; j++) {
+      const five = all.filter((_, k) => k !== i && k !== j);
+      if (five.length !== 5 || evaluate(five) !== top) continue;
+      const mine = five.filter((c) => pair.includes(c)).length;
+      if (mine > own) {
+        own = mine;
+        best = five;
+      }
+    }
+  return best;
+}
+
+/** 結果の画面で光らせる札: 勝者それぞれの役を作っている 5 枚 */
+export function winningCards(g: GameView): Set<Card> {
+  const r = g.result;
+  const out = new Set<Card>();
+  if (!r) return out;
+  for (const w of r.winners) {
+    const sv = g.seats[w]!;
+    const pair = (sv.sets?.[r.bestSet[w]!] ?? []).map((k) => sv.cards[k]).filter((c): c is Card => c != null);
+    for (const c of bestFive(r.board, pair)) out.add(c);
+  }
+  return out;
+}
+
+export interface MatchHighlights {
+  wins: Record<string, number>;
+  /** 一度に一番多く増やした人 */
+  biggest: { id: string; delta: number; gameNo: number } | null;
+  /** 勝った役のうち一番強いもの */
+  bestHand: { id: string; category: number; gameNo: number } | null;
+  /** チャレンジを宣言して勝った回数が一番多い人 */
+  comeback: { id: string; count: number } | null;
+}
+
+/** 最終結果に添える、対局の見どころ */
+export function matchHighlights(history: readonly GameRecord[]): MatchHighlights {
+  const out: MatchHighlights = { wins: {}, biggest: null, bestHand: null, comeback: null };
+  const back: Record<string, number> = {};
+  for (const h of history) {
+    for (const id of h.winners) {
+      out.wins[id] = (out.wins[id] ?? 0) + 1;
+      const d = h.delta[id] ?? 0;
+      if (d > (out.biggest?.delta ?? 0)) out.biggest = { id, delta: d, gameNo: h.gameNo };
+      const cat = h.detail?.category[id];
+      if (cat !== undefined && cat > (out.bestHand?.category ?? -1)) out.bestHand = { id, category: cat, gameNo: h.gameNo };
+      if (h.detail?.declarers.includes(id)) back[id] = (back[id] ?? 0) + 1;
+    }
+  }
+  const top = Object.entries(back).sort((a, b) => b[1] - a[1])[0];
+  if (top) out.comeback = { id: top[0], count: top[1] };
+  return out;
+}

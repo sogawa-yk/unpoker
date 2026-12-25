@@ -48,6 +48,28 @@
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
 }
+.pause-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* まだ画面に触れていないので音が出せない: 触れてほしいことを目立たせる */
+.pause-btn.waiting,
+.sound-btn.waiting {
+  border-color: var(--kin);
+  color: var(--kin-hi);
+}
+.sound-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -10px -10px -10px 0;
+  border: 0;
+  background: none;
+  color: var(--hakuai);
+}
 .pause-btn.on {
   border-color: var(--kin);
   background: rgb(201 162 74 / 0.18);

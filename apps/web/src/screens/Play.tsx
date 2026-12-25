@@ -6,13 +6,14 @@ import type { GameActionMsg } from '../../../server/src/protocol.ts';
 import { Card, cardName } from '../components/Card.tsx';
 import { AdvicePanel, adviceNow, arrangePlan, topicNow } from '../components/Advice.tsx';
 import { Chips, ConnBadge, Gauge, HoldButton, PaidButton, StackChips, signed, Toast } from '../components/bits.tsx';
-import { carryNext, challengeHands, potNow, provisionalRank, shownBoard, walletOf, type ChallengeRole } from '../game.ts';
-import { useSwapAnimation } from '../components/TableBits.tsx';
-import { outlookStage, PhoneOutlook } from '../components/Outlook.tsx';
+import { bestFive, carryNext, challengeHands, potNow, provisionalRank, shownBoard, walletOf, type ChallengeRole } from '../game.ts';
+import { SoundButton, useCountdownSound, useSwapAnimation } from '../components/TableBits.tsx';
+import { boardFlipDelay, myTurn, phoneCues, phoneSnap, stampDelay, type PhoneSnap } from '../cues.ts';
+import { outlookStage, PhoneOutlook, seatClass } from '../components/Outlook.tsx';
 import { PassPicker, SpecialOffer, SpecialPanel, usableNow } from '../components/Special.tsx';
 import { savedToken, useRoom, type Room, type RoomView } from '../net.ts';
 import { FinalList, HostControls, HostLobby, NextGame, SwapBoard, TableStrip, TablelessCtx, tablelessOf, useTableless } from './PlayTable.tsx';
-import { sfx } from '../sound.ts';
+import { play, setDefaultVolume } from '../sound.ts';
 import './play.css';
 
 export function PlayScreen({ roomId }: { roomId: string }) {
@@ -24,6 +25,9 @@ export function PlayScreen({ roomId }: { roomId: string }) {
   });
   const s = room.state;
   useBot(room, params.get('bot') === '1', params.get('mash') === '1', params.get('consult') === '1');
+  // 卓の音はテーブルから出るので、スマホは小さめから始める。iPad なしの親機は、テーブルの代わりに大きく鳴らす
+  const isHost = tablelessOf(s).isHost;
+  useEffect(() => setDefaultVolume(isHost ? 'big' : 'small'), [isHost]);
   const hasToken = savedToken(roomId, 'player') !== null;
   const notFound = room.error?.code === 'room_not_found';
   return (
@@ -102,18 +106,27 @@ function PhoneFinished({ room, s }: { room: Room; s: RoomView }) {
   const myId = s.you.role === 'player' ? s.you.playerId : '';
   const rank = (s.ranking ?? []).indexOf(myId) + 1;
   const me = s.players.find((p) => p.id === myId);
+  const t = tablelessOf(s);
+  // テーブルは最下位から順に発表するので、手元は 1 位が出るまで待つ
+  const wait = t.on ? 0 : 0.8 + (s.players.length - 1) * 0.6;
+  useEffect(() => {
+    if (t.isHost) play('final');
+  }, [t.isHost]);
   return (
     <Centered>
+      <motion.div className="ply-center" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: wait } }}>
       <span className={`seal${rank === 1 ? ' kin' : ''} ply-seal`}>{rank}位</span>
       <p className="ply-big">
         <Chips n={me?.chips ?? 0} />
       </p>
-      {tablelessOf(s).on ? <FinalList s={s} /> : <p className="muted">対局が終わりました。結果はテーブルで</p>}
+      <p className="muted">{s.history.length} ゲームの対局が終わりました</p>
+      <FinalList s={s} />
       {tablelessOf(s).on && s.hostId === myId && (
         <button className="btn btn-shu btn-wide" onClick={() => room.send({ t: 'rematch' })}>
           同じメンバーで次の対局
         </button>
       )}
+      </motion.div>
     </Centered>
   );
 }
@@ -227,9 +240,12 @@ function PhoneGameBody({
   name: (i: number) => string;
   sentAt: React.MutableRefObject<{ key: number; at: number }>;
 }) {
-  usePhoneSounds(s.gameNo, me);
   const tableless = useTableless();
+  usePhoneSounds(s.gameNo, g, !tableless.on);
   const you = g.you!;
+  const turn = myTurn(g);
+  // テーブルがあれば残り時間の合図はテーブルから出る。iPad なしなら、操作する人の手元で鳴らす
+  useCountdownSound(room, tableless.on && turn !== null);
   const act = (a: GameActionMsg) => {
     // 拒否されたときに押し直せるよう、1.5 秒たてば同じ状態でも送れる
     if (sentAt.current.key === s.serverTime && Date.now() - sentAt.current.at < 1500) return;
@@ -237,7 +253,7 @@ function PhoneGameBody({
     room.send({ t: 'action', action: a });
   };
   return (
-    <div className="pg">
+    <div className={`pg${turn ? ' my-turn' : ''}`} data-turn={turn ?? undefined}>
       <header className="pg-head">
         <span className="pg-name">{name(you)}</span>
         {g.dealer === you && <span className="dealer">親</span>}
@@ -253,15 +269,16 @@ function PhoneGameBody({
             クレジット {me.credit.toLocaleString()}
           </span>
         )}
-        <span className="pg-bet muted">ベット {g.bet}</span>
+        <SoundButton compact />
       </header>
       <PotRow g={g} />
       <SpecialPanel g={g} me={me} act={act} gameNo={s.gameNo} />
       <PassPicker g={g} me={me} act={act} name={name} />
-      <MyGauge room={room} g={g} />
+      <div className="pg-gauge">{turn ? <Gauge room={room} /> : <div className="gauge" style={{ visibility: 'hidden' }} />}</div>
       <HostControls room={room} s={s} g={g} />
       <main className="pg-main">
-        {tableless.on && <TableStrip s={s} g={g} />}
+        {/* ルーレットを回す人には、光が回る場札を見せたいので、ほかの人の札は畳む */}
+        {tableless.on && <TableStrip s={s} g={g} folded={turn === 'roulette'} />}
         {g.phase === 'placement' ? (
           <Placement g={g} me={me} act={act} name={name} />
         ) : (
@@ -272,16 +289,15 @@ function PhoneGameBody({
   );
 }
 
-/** 手札の効果音: 自分がめくったときと、お金を払ったとき（小判） */
-function usePhoneSounds(gameNo: number, me: SeatView) {
-  const prev = useRef<{ gameNo: number; peeked: number; revealed: number; paid: number } | null>(null);
+/** 手元の音: 自分の番の知らせと、自分の操作。Android では番が来たら短く震える（iPhone の Safari は未対応） */
+function usePhoneSounds(gameNo: number, g: GameView, withTable: boolean) {
+  const prev = useRef<PhoneSnap | null>(null);
   useEffect(() => {
-    const cur = { gameNo, peeked: me.peekedCount, revealed: me.revealed.length, paid: me.peekFee + me.adviceFee };
-    const p = prev.current;
+    const cur = phoneSnap(gameNo, g);
+    const cues = phoneCues(prev.current, cur, g, withTable);
     prev.current = cur;
-    if (!p || p.gameNo !== gameNo) return;
-    if (cur.paid > p.paid) sfx.coin();
-    if (cur.peeked > p.peeked || cur.revealed > p.revealed) sfx.flip();
+    play(cues);
+    if (cues.some((c) => c.name === 'turn')) navigator.vibrate?.(40);
   });
 }
 
@@ -366,16 +382,6 @@ function PhoneBetting({ room, s }: { room: Room; s: RoomView }) {
   );
 }
 
-function MyGauge({ room, g }: { room: Room; g: GameView }) {
-  const mine =
-    (g.phase === 'placement' && !g.seats[g.you!]!.arranged) ||
-    (g.phase === 'reveal' && g.revealTurn === g.you) ||
-    (g.phase === 'declare' && g.provisional?.lasts.includes(g.you!) && !g.seats[g.you!]!.declareDone) ||
-    (g.phase === 'join' && g.challenge?.optional.includes(g.you!) && !g.seats[g.you!]!.joinDone) ||
-    (g.phase === 'swap' && g.challenge?.roller === g.you && g.challenge.roulette !== 'stopped');
-  return <div className="pg-gauge">{mine ? <Gauge room={room} /> : <div className="gauge" style={{ visibility: 'hidden' }} />}</div>;
-}
-
 /** 手札の位置（ふつうは 7 枚。特殊効果カードで 5・9・11 枚になる） */
 const handIdx = (me: SeatView) => [...Array(me.cards.length).keys()];
 
@@ -403,6 +409,7 @@ function Placement({ g, me, act, name }: { g: GameView; me: SeatView; act: (a: G
   return (
     <>
       <Instruction
+        mine
         main={peeking ? `めくる札を選ぶ（あと ${3 - me.peekedCount} 枚）` : '場に出す札を選ぶ'}
         sub={peeking ? '中身は誰にも見えません' : `選んだ札を上にはじくと、場に出ます。${buyNote}`}
       />
@@ -425,11 +432,13 @@ function Placement({ g, me, act, name }: { g: GameView; me: SeatView; act: (a: G
               : () => act({ type: 'peek', index: k })
             : selectable
               ? () => {
+                  play('pick');
                   setSel(isSel ? null : k);
                   setBuy(null);
                 }
               : canBuy
                 ? () => {
+                    play('pick');
                     setBuy(isBuy ? null : k);
                     setSel(null);
                   }
@@ -462,7 +471,10 @@ function Placement({ g, me, act, name }: { g: GameView; me: SeatView; act: (a: G
               dragElastic={0.2}
               dragSnapToOrigin
               onDragEnd={(_: unknown, info: PanInfo) => {
-                if (info.offset.y < -90 || info.velocity.y < -500) act({ type: 'place', index: k });
+                if (info.offset.y < -90 || info.velocity.y < -500) {
+                  play('place');
+                  act({ type: 'place', index: k });
+                }
               }}
               style={{ touchAction: 'none' }}
             >
@@ -488,7 +500,12 @@ function Placement({ g, me, act, name }: { g: GameView; me: SeatView; act: (a: G
           </PaidButton>
         )}
         {!peeking && buy === null && (
-          <button className="btn btn-wide" disabled={sel === null} onClick={() => sel !== null && act({ type: 'place', index: sel })}>
+          <button className="btn btn-wide" disabled={sel === null} onClick={() => {
+              if (sel === null) return;
+              play('place');
+              act({ type: 'place', index: sel });
+            }}
+          >
             この札を場に出す
           </button>
         )}
@@ -512,9 +529,11 @@ function Arrange({ g, me, act, name }: { g: GameView; me: SeatView; act: (a: Gam
   const tray = hand.filter((k) => !slots.includes(k));
   const plan = arrangePlan(g, me);
   const full = slots.every((x) => x !== null);
+  const slotW = useSlotWidth(nSets);
 
   /** 札 k を枠 pos に置く。枠に別の札があれば入れ替える（k が枠にあった場合は位置を交換、手元から来た場合は元の札を手元へ） */
   const place = (k: number, pos: number) => {
+    play('place');
     setSlots((cur) => {
       const next = [...cur];
       const from = next.indexOf(k);
@@ -531,7 +550,9 @@ function Arrange({ g, me, act, name }: { g: GameView; me: SeatView; act: (a: Gam
   };
   const recentDrag = () => Date.now() - draggedAt.current < 300;
   const tapCard = (k: number) => {
-    if (!recentDrag()) setSel((s) => (s === k ? null : k));
+    if (recentDrag()) return;
+    play('pick');
+    setSel((s) => (s === k ? null : k));
   };
   const tapSlot = (pos: number) => {
     if (recentDrag()) return;
@@ -573,13 +594,16 @@ function Arrange({ g, me, act, name }: { g: GameView; me: SeatView; act: (a: Gam
 
   return (
     <>
-      <Instruction
-        main={full ? `長押しでこの ${nSets} 組に決める` : `札を ${nSets} 組に分ける（あと ${tray.length} 枚）`}
-        sub="札をドラッグするか、札→枠の順にタップして置きます。置いた札も動かせます"
-      />
-      <div className="placed-row">
-        <span className="muted">場に出した札</span>
-        <Card card={me.cards[me.boardIndex!] ?? null} faceUp width={40} />
+      <div className="arr-head">
+        <Instruction
+          mine
+          main={full ? `この ${nSets} 組でよければ長押し` : `${nSets} 組に分ける（あと ${tray.length} 枚）`}
+          sub="ドラッグか、札→枠の順にタップ"
+        />
+        <div className="placed-row">
+          <Card card={me.cards[me.boardIndex!] ?? null} faceUp width={36} />
+          <span className="muted">場に出した札</span>
+        </div>
       </div>
       <LayoutGroup>
         <div className="sets3">
@@ -593,12 +617,13 @@ function Arrange({ g, me, act, name }: { g: GameView; me: SeatView; act: (a: Gam
                     type="button"
                     key={pos}
                     className={`slot${sel !== null && k === null ? ' ready' : ''}`}
+                    style={{ width: slotW }}
                     data-slot={pos}
                     onClick={() => tapSlot(pos)}
                     aria-label={`${si + 1} 組目の ${j + 1} 枚目${k === null ? '（空き）' : ''}`}
                   >
                     {k !== null && k !== undefined ? (
-                      cardNode(k, 64)
+                      cardNode(k, slotW)
                     ) : plan ? (
                       <span className="slot-ghost" aria-hidden="true">
                         {me.known.includes(plan[pos]!) && me.cards[plan[pos]!] != null ? cardName(me.cards[plan[pos]!]!) : '？'}
@@ -628,6 +653,17 @@ function Arrange({ g, me, act, name }: { g: GameView; me: SeatView; act: (a: Gam
   );
 }
 
+/** 組の枠の札の幅。画面が低い端末でも、枠・手元・決定ボタンが 1 画面に収まるように縮める */
+function useSlotWidth(nSets: number): number {
+  const [h, setH] = useState(() => window.innerHeight);
+  useEffect(() => {
+    const on = () => setH(window.innerHeight);
+    addEventListener('resize', on);
+    return () => removeEventListener('resize', on);
+  }, []);
+  return Math.round(Math.max(40, Math.min(64, ((h - 455) / nSets - 22) / 1.4)));
+}
+
 function AfterPlacement({
   room,
   s,
@@ -652,14 +688,20 @@ function AfterPlacement({
   const board = shownBoard(g, swapAnim.revealNew);
   switch (g.phase) {
     case 'boardReveal':
-      return <MySets g={g} me={me} hint="場札を公開しています" showBoard />;
+      return (
+        <>
+          <Instruction main="場札を公開しています" />
+          <RevealBoard g={g} />
+          <SetsView me={me} compact={tableless.on} />
+        </>
+      );
     case 'reveal': {
       const mine = g.revealTurn === you;
       return (
         <>
-          <Instruction main={mine ? 'めくる札を選ぶ' : `${name(g.revealTurn)} がめくっています`} sub={mine ? '「？」の札は、あなたも中身を知りません' : undefined} />
+          <Instruction mine={mine} main={mine ? 'あなたの番。めくる札を選ぶ' : `${name(g.revealTurn)} がめくっています`} sub={mine ? '「？」の札は、あなたも中身を知りません' : undefined} />
           <MiniBoard cards={g.board.filter((c): c is CardT => c !== null)} label="場札" />
-          <SetsView me={me} onFlip={mine ? (k) => act({ type: 'flip', index: k }) : undefined} />
+          <SetsView me={me} compact={tableless.on} onFlip={mine ? (k) => act({ type: 'flip', index: k }) : undefined} />
         </>
       );
     }
@@ -673,10 +715,15 @@ function AfterPlacement({
       const optMe = g.challenge?.optional.includes(you);
       return (
         <>
-          <div className="rank-box">
+          <motion.div
+            className="rank-box"
+            initial={g.phase === 'ranking' ? { opacity: 0, scale: 1.4 } : false}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 20, delay: g.phase === 'ranking' ? stampDelay(g, you) : 0 }}
+          >
             <span className={`seal ply-seal${rank === 1 ? ' kin' : ''}`}>{rank}位</span>
             <span className="rank-hand">{handName(score)}</span>
-          </div>
+          </motion.div>
           {tableless.on && g.phase === 'swap' ? (
             <SwapBoard s={s} g={g} />
           ) : outlookStage(g, swapAnim) === 'before' ? null : (
@@ -689,7 +736,7 @@ function AfterPlacement({
             <Decision
               title="チャレンジしますか？"
               body={`場札がランダムに 1 枚入れ替わり、1 位と勝負し直せます。参加費は ${g.bet}（持ち点が足りなければ残り全部）。1 位も強制参加します`}
-              yes={`長押しでチャレンジする（${g.bet}）`}
+              yes={`長押しで挑む（${g.bet}）`}
               onYes={() => act({ type: 'declare', yes: true })}
               onNo={() => act({ type: 'declare', yes: false })}
               disabledYes={me.stack <= 0}
@@ -716,18 +763,21 @@ function AfterPlacement({
     case 'result': {
       const win = res!.winners.includes(you);
       const d = res!.delta[you]!;
+      const five = new Set(bestFive(res!.board, (me.sets?.[res!.bestSet[you]!] ?? []).map((k) => me.cards[k]).filter((c): c is CardT => c != null)));
       return (
         <>
-          <div className="rank-box">
+          <div className="rank-box result">
             <span className={`seal ply-seal${win ? ' kin' : ''}`}>{win ? '勝ち' : res!.candidates.includes(you) ? '負け' : '見送り'}</span>
             <span className="rank-hand">{handName(res!.scores[you]!)}</span>
           </div>
           <motion.p className={`ply-delta${d >= 0 ? ' plus' : ' minus'}`} initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}>
             {signed(d)}
           </motion.p>
+          <Breakdown g={g} you={you} />
           {res!.nut && <p className="ply-nut">ナッツ！ ベット分が倍になりました</p>}
-          <MiniBoard cards={res!.board} label="最終の場札" />
-          <SetsView me={me} compact best={res!.bestSet[you]} />
+          <MiniBoard cards={res!.board} used={five} label="最終の場札" />
+          <SetsView me={me} compact best={res!.bestSet[you]} used={five} />
+          <p className="muted pg-note small">光っている 5 枚が、あなたの役です</p>
           {tableless.on ? <NextGame room={room} s={s} /> : <p className="muted pg-note">テーブルで次のゲームへ進みます</p>}
         </>
       );
@@ -763,11 +813,14 @@ function PotRow({ g }: { g: GameView }) {
   const next = carryNext(g);
   return (
     <div className="pg-pots" aria-label="ポット">
+      <span>
+        ベット <b>{g.bet.toLocaleString()}</b>
+      </span>
       <span title="全員の基本ベットとチャレンジの参加費。このゲームの勝者が受け取ります">
-        現在のポット <b>{potNow(g).toLocaleString()}</b>
+        ポット <b>{potNow(g).toLocaleString()}</b>
       </span>
       <span title="前のゲームの追加めくりと AI 相談の料金。このゲームの勝者が受け取ります">
-        持ち越しポット <b>{g.carryIn.toLocaleString()}</b>
+        持ち越し <b>{g.carryIn.toLocaleString()}</b>
       </span>
       {next > 0 && (
         <span className="muted" title="このゲームの追加めくりと AI 相談の料金。次のゲームの勝者が受け取ります">
@@ -787,14 +840,15 @@ function ChallengeHands({ g, board, name }: { g: GameView; board: CardT[]; name:
   return (
     <ul className="chh-list" aria-label="勝負の顔ぶれと今の役">
       {rows.map((r) => (
-        <motion.li key={r.seat} layout className={`${r.leader ? 'leader' : ''}${r.seat === g.you ? ' me' : ''}`}>
+        <li key={r.seat} className={`${seatClass(r.seat)}${r.leader ? ' leader' : ''}${r.seat === g.you ? ' me' : ''}`}>
+          <i className="chh-dot" aria-hidden="true" />
           <span className="chh-role">{ROLE_LABEL[r.role]}</span>
           <span className="chh-name">{r.seat === g.you ? 'あなた' : name(r.seat)}</span>
           <motion.span key={r.name} className="chh-hand" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>
             {r.name}
           </motion.span>
           {r.leader && <span className="chh-lead">いま優勢</span>}
-        </motion.li>
+        </li>
       ))}
     </ul>
   );
@@ -840,38 +894,86 @@ function Decision(props: { title: string; body: string; yes: string; onYes: () =
       <h2 className="decision-title">{props.title}</h2>
       <p className="decision-body">{props.body}</p>
       {props.advice}
-      <HoldButton className="btn btn-shu btn-wide" onDone={props.onYes} disabled={props.disabledYes} ms={700}>
-        {props.yes}
-      </HoldButton>
-      <button className="btn btn-ghost btn-wide" onClick={props.onNo}>
-        見送る
-      </button>
+      <div className="decision-btns">
+        <button className="btn btn-ghost" onClick={props.onNo}>
+          見送る
+        </button>
+        <HoldButton className="btn btn-shu" onDone={props.onYes} disabled={props.disabledYes} ms={700}>
+          {props.yes}
+        </HoldButton>
+      </div>
     </motion.section>
   );
 }
 
-function Instruction({ main, sub }: { main: string; sub?: string }) {
+/** 今すること。mine なら自分が操作する番なので、金の帯で目立たせる */
+function Instruction({ main, sub, mine }: { main: string; sub?: string; mine?: boolean }) {
   return (
-    <AnimatePresence mode="wait">
-      <motion.div key={main} className="instr" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-        <p className="instr-main">{main}</p>
-        {sub && <p className="instr-sub">{sub}</p>}
-      </motion.div>
-    </AnimatePresence>
+    <div className="instr-box">
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div key={main} className={`instr${mine ? ' mine' : ''}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.12 } }} transition={{ duration: 0.2 }}>
+          <p className="instr-main">{main}</p>
+          {sub && <p className="instr-sub">{sub}</p>}
+        </motion.div>
+      </AnimatePresence>
+    </div>
   );
 }
 
 /** 場札の小さな表示。hidden は伏せたランダムの場札の枚数（配置中は裏向きで並べる） */
-function MiniBoard({ cards, label, hidden = 0 }: { cards: CardT[]; label: string; hidden?: number }) {
+function MiniBoard({ cards, label, hidden = 0, used }: { cards: CardT[]; label: string; hidden?: number; used?: Set<CardT> }) {
   return (
     <div className="miniboard" aria-label={label}>
       {cards.map((c, i) => (
-        <Card key={`${i}:${c}`} card={c} faceUp width={44} />
+        <Card key={`${i}:${c}`} card={c} faceUp width={44} win={used?.has(c)} dim={used && !used.has(c)} />
       ))}
       {Array.from({ length: hidden }, (_, i) => (
         <Card key={`h${i}`} card={null} faceUp={false} width={44} label="伏せたランダムの場札" />
       ))}
     </div>
+  );
+}
+
+/** 場札の公開: テーブルと同じ速さで 1 枚ずつめくる（手元が先にネタばらししない） */
+function RevealBoard({ g }: { g: GameView }) {
+  const first = g.boardOwners.filter((o) => o === null).length;
+  const [up, setUp] = useState(false);
+  useEffect(() => {
+    const t = requestAnimationFrame(() => setUp(true));
+    return () => cancelAnimationFrame(t);
+  }, []);
+  return (
+    <div className="miniboard" aria-label="場札">
+      {g.board.map((c, k) => (
+        <Card key={k} card={c} faceUp={k < first || up} width={44} delay={k < first ? 0 : boardFlipDelay(k - first)} />
+      ))}
+    </div>
+  );
+}
+
+/** 収支の内訳（受け取った額と、払った額） */
+function Breakdown({ g, you }: { g: GameView; you: number }) {
+  const r = g.result!;
+  const me = g.seats[you]!;
+  const rows: [string, number][] = [
+    ['ポット', r.mainPayout[you]!],
+    ['持ち越し', r.carryPayout[you]!],
+    ['ナッツ', r.nutPayout[you]! - r.nutPaid[you]!],
+    ['ベット', -me.baseBet],
+    ['参加費', -me.challengeFee],
+    // クレジットで払った分は、持ち点の増減に入らない
+    ['追加めくり・AI', me.credit === null ? -(me.peekFee + me.adviceFee) : 0],
+  ];
+  return (
+    <p className="breakdown">
+      {rows
+        .filter(([, v]) => v !== 0)
+        .map(([k, v]) => (
+          <span key={k}>
+            {k} <b>{signed(v)}</b>
+          </span>
+        ))}
+    </p>
   );
 }
 
@@ -887,7 +989,7 @@ function MySets({ g, me, hint, showBoard }: { g: GameView; me: SeatView; hint: s
 }
 
 /** 自分の 3 セット。onFlip があれば、伏せている札をタップしてめくれる */
-function SetsView({ me, onFlip, compact, best }: { me: SeatView; onFlip?: (k: number) => void; compact?: boolean; best?: number }) {
+function SetsView({ me, onFlip, compact, best, used }: { me: SeatView; onFlip?: (k: number) => void; compact?: boolean; best?: number; used?: Set<CardT> }) {
   if (!me.sets) return null;
   return (
     <div className={`sets3${compact ? ' compact' : ''}`}>
@@ -903,8 +1005,9 @@ function SetsView({ me, onFlip, compact, best }: { me: SeatView; onFlip?: (k: nu
                 card={card}
                 faceUp={card !== null}
                 secret={known && !revealed}
+                win={used !== undefined && card !== null && used.has(card)}
                 unknown={!known && !revealed}
-                width={compact ? 44 : 70}
+                width={compact ? (onFlip ? 48 : 44) : 70}
                 onClick={onFlip && !revealed ? () => onFlip(k) : undefined}
                 label={revealed ? undefined : onFlip ? 'この札をめくる' : undefined}
               />

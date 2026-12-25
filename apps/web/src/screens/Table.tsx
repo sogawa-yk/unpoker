@@ -1,16 +1,18 @@
 // テーブル（iPad・横向き）。公開情報だけを受け取り、演出を担当する
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { handName, type Card as CardT, type GameView, type SeatView } from '@unpoker/core';
+import { CATEGORY_NAMES, handName, type Card as CardT, type GameView, type SeatView } from '@unpoker/core';
 import { Card } from '../components/Card.tsx';
 import { Chips, ConnBadge, Gauge, signed, Toast } from '../components/bits.tsx';
-import { carryNext, potNow, provisionalRank, revealOdds, type HandOdds } from '../game.ts';
+import { PAYOUT_DELAY, SIDES, stampDelay } from '../cues.ts';
+import { CoinFlights, CountChips, GoldLeaf } from '../components/Fx.tsx';
+import { carryNext, matchHighlights, potNow, provisionalRank, revealOdds, winningCards, type HandOdds } from '../game.ts';
 import { OutlookGroups, outlookStage, SlotOdds } from '../components/Outlook.tsx';
 import { SpecialDealShow, SpecialUsedBanner } from '../components/Special.tsx';
 import { useRoom, type Room, type RoomView } from '../net.ts';
 import { RuleSettings, useJoinQr } from '../components/RoomSettings.tsx';
-import { Board, PauseButton, SoundButton, stampDelay, useChallengeBanner, useSwapAnimation, useTableSounds } from '../components/TableBits.tsx';
-import { sfx } from '../sound.ts';
+import { Board, PauseButton, SoundButton, useChallengeBanner, useCountdownSound, useSwapAnimation, useTableSounds } from '../components/TableBits.tsx';
+import { play } from '../sound.ts';
 import './table.css';
 
 export function TableScreen({ roomId, navigate }: { roomId: string | null; navigate: (path: string, replace?: boolean) => void }) {
@@ -79,7 +81,17 @@ function useWakeLock() {
 
 // ---------------------------------------------------------------- 待機
 
+/** 数が増えたら鳴らす（参加した人、クレジットを買い終えた人）。開いた直後は鳴らさない */
+function useCountSound(n: number, name: 'join' | 'coin') {
+  const prev = useRef(n);
+  useEffect(() => {
+    if (n > prev.current) play({ name, n });
+    prev.current = n;
+  }, [n, name]);
+}
+
 function Lobby({ room, s }: { room: Room; s: RoomView }) {
+  useCountSound(s.players.length, 'join');
   const qr = useJoinQr(s.roomId);
   return (
     <div className="lobby">
@@ -122,12 +134,6 @@ function Lobby({ room, s }: { room: Room; s: RoomView }) {
 
 // ---------------------------------------------------------------- 対局
 
-const SIDES: Record<number, ('bottom' | 'left' | 'top' | 'right')[]> = {
-  2: ['bottom', 'top'],
-  3: ['bottom', 'left', 'right'],
-  4: ['bottom', 'left', 'top', 'right'],
-};
-
 function TableGame({ room, s, g }: { room: Room; s: RoomView; g: GameView }) {
   const names = g.seats.map((sv) => s.players.find((p) => p.id === sv.id)?.name ?? '？');
   const sides = SIDES[g.seats.length] ?? SIDES[4]!;
@@ -135,6 +141,8 @@ function TableGame({ room, s, g }: { room: Room; s: RoomView; g: GameView }) {
   const nextCarry = carryNext(g);
   const stage = outlookStage(g, swapDone);
   useTableSounds(s, g);
+  useCountdownSound(room, true);
+  const used = useMemo(() => (g.phase === 'result' ? winningCards(g) : undefined), [g]);
   // 公開フェーズの見込み: テーブルに見えている札（場札とめくれた札）だけから計算する
   const visibleKey = g.phase === 'reveal' ? JSON.stringify([g.board, g.seats.map((x) => x.cards)]) : '';
   const odds = useMemo(() => {
@@ -153,17 +161,9 @@ function TableGame({ room, s, g }: { room: Room; s: RoomView; g: GameView }) {
         <span className={rotatingBet(s) ? 'bet-now' : undefined}>
           ベット <Chips n={g.bet} />
         </span>
-        <span className="pot" title="全員の基本ベットとチャレンジの参加費。このゲームの勝者が受け取る">
-          現在のポット <Chips n={potNow(g)} />
-        </span>
-        {g.carryIn > 0 && (
-          <span className="carry" title="このゲームの勝者が受け取る">
-            持ち越しポット <Chips n={g.carryIn} />
-          </span>
-        )}
         {nextCarry > 0 && (
           <span className="carry next" title="追加めくりと AI 相談の料金。次のゲームの勝者が受け取る">
-            次へ <Chips n={nextCarry} />
+            次のゲームへ <Chips n={nextCarry} />
           </span>
         )}
       </header>
@@ -173,22 +173,25 @@ function TableGame({ room, s, g }: { room: Room; s: RoomView; g: GameView }) {
       </div>
       <div className="arena">
         {g.seats.map((sv, i) => (
-          <SeatPanel key={sv.id} g={g} seat={i} sv={sv} name={names[i]!} side={sides[i]!} swapDone={swapDone.done} odds={odds?.[i] ?? null} />
+          <SeatPanel key={sv.id} g={g} seat={i} sv={sv} name={names[i]!} side={sides[i]!} swapDone={swapDone.done || !g.challenge} odds={odds?.[i] ?? null} used={used} />
         ))}
         <div className="center">
           <Banner g={g} names={names} />
-          <Board g={g} swap={swapDone} width={stage ? 76 : undefined} under={stage === 'before' && g.outlook ? (k) => <SlotOdds o={g.outlook!} k={k} name={(i) => names[i]!} /> : undefined} />
+          <Board g={g} swap={swapDone} used={used} width={stage ? 76 : undefined} under={stage === 'before' && g.outlook ? (k) => <SlotOdds o={g.outlook!} k={k} name={(i) => names[i]!} /> : undefined} />
           {(stage === 'after' || stage === 'answer') && g.outlook && (
             <OutlookGroups o={g.outlook} name={(i) => names[i]!} added={g.challenge?.swap?.added ?? null} stage={stage} />
           )}
-          <div className="center-gauge">
-            <Gauge room={room} />
-          </div>
+          <PotPile g={g} small={!!stage} />
+          {g.phase !== 'result' && (
+            <div className="center-gauge">
+              <Gauge room={room} />
+            </div>
+          )}
           {g.phase === 'result' && (
             <motion.button
               className="btn next"
               initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0, transition: { delay: 1.6 } }}
+              animate={{ opacity: 1, y: 0, transition: { delay: 2.2 } }}
               onClick={() => room.send({ t: 'nextGame' })}
             >
               {s.config.maxGames !== null && s.gameNo >= s.config.maxGames ? '最終結果を見る' : '次のゲームへ'}
@@ -196,6 +199,7 @@ function TableGame({ room, s, g }: { room: Room; s: RoomView; g: GameView }) {
           )}
         </div>
       </div>
+      <CoinFlights g={g} gameNo={s.gameNo} />
       <NutOverlay g={g} />
       <ChallengeBanner g={g} s={s} names={names} />
       <ChallengeIntro g={g} names={names} show={g.phase === 'swap' && swapDone.intro} />
@@ -211,12 +215,30 @@ function TableGame({ room, s, g }: { room: Room; s: RoomView; g: GameView }) {
   );
 }
 
+/** 卓の中央のポット。小判はここへ集まり、結果でここから勝者へ動く */
+function PotPile({ g, small }: { g: GameView; small: boolean }) {
+  const paid = g.phase === 'result';
+  return (
+    <motion.div className={`pot-pile${small ? ' small' : ''}`} data-pot="" animate={{ opacity: paid ? 0 : 1 }} transition={{ delay: paid ? PAYOUT_DELAY + 0.3 : 0, duration: 0.4 }}>
+      <span title="全員の基本ベットとチャレンジの参加費。このゲームの勝者が受け取る">
+        ポット <CountChips n={potNow(g)} delay={g.challenge ? 1.2 : 0} />
+      </span>
+      {g.carryIn > 0 && (
+        <span className="pot-carry" title="前のゲームの追加めくりと AI 相談の料金。このゲームの勝者が受け取る">
+          ＋ 持ち越し <Chips n={g.carryIn} />
+        </span>
+      )}
+    </motion.div>
+  );
+}
+
 const rotatingBet = (s: RoomView) => s.config.betMode === 'rotating';
 
-/** 持ち回り方式: 親がベット額を選んでいる間のテーブル */
 /** 対局の最初: 各自がスマホで前払いクレジットを買っている（B-11） */
 function TableBuying({ room, s }: { room: Room; s: RoomView }) {
   const b = s.buying!;
+  useCountSound(b.done.length, 'coin');
+  useCountdownSound(room, true);
   return (
     <div className="game">
       <div className="game-ctrl">
@@ -243,6 +265,7 @@ function TableBuying({ room, s }: { room: Room; s: RoomView }) {
   );
 }
 
+/** 持ち回り方式: 親がベット額を選んでいる間のテーブル */
 function TableBetting({ room, s }: { room: Room; s: RoomView }) {
   const b = s.betting!;
   const name = s.players.find((p) => p.id === b.dealerId)?.name ?? '？';
@@ -283,7 +306,7 @@ function BetAnnounce({ s, g, names }: { s: RoomView; g: GameView; names: string[
     if (!rotatingBet(s) || g.phase !== 'placement' || seen.current === s.gameNo) return;
     seen.current = s.gameNo;
     setShown(s.gameNo);
-    sfx.stamp(0.15);
+    play({ name: 'stamp', delay: 0.15, n: 3 });
     const t = setTimeout(() => setShown(null), 2600);
     return () => clearTimeout(t);
   }, [s.gameNo, g.phase]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -350,6 +373,7 @@ function Banner({ g, names }: { g: GameView; names: string[] }) {
           transition={{ duration: 0.35 }}
         >
           {text}
+          {g.phase === 'result' && <small>{handName(g.result!.scores[g.result!.winners[0]!]!)}</small>}
         </motion.p>
       </AnimatePresence>
       {g.challenge && ['join', 'swap'].includes(g.phase) && (
@@ -399,7 +423,7 @@ function ChallengeIntro({ g, names, show }: { g: GameView; names: string[]; show
   const step = Math.min(0.55, 2.0 / Math.max(1, rows.length));
   useEffect(() => {
     if (!show) return;
-    rows.forEach((_, k) => sfx.stamp(0.25 + k * step));
+    play(rows.map((_, k) => ({ name: 'stamp', delay: 0.25 + k * step, n: 2 })));
   }, [show]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <AnimatePresence>
@@ -429,7 +453,7 @@ function ChallengeIntro({ g, names, show }: { g: GameView; names: string[]; show
 
 const SEAT_CARD = 58;
 
-function SeatPanel({ g, seat, sv, name, side, swapDone, odds }: { g: GameView; seat: number; sv: SeatView; name: string; side: string; swapDone: boolean; odds: HandOdds | null }) {
+function SeatPanel({ g, seat, sv, name, side, swapDone, odds, used }: { g: GameView; seat: number; sv: SeatView; name: string; side: string; swapDone: boolean; odds: HandOdds | null; used?: Set<CardT> }) {
   const prov = g.provisional;
   const res = g.result;
   const isTurn = g.phase === 'reveal' && g.revealTurn === seat;
@@ -472,7 +496,9 @@ function SeatPanel({ g, seat, sv, name, side, swapDone, odds }: { g: GameView; s
           <span className="sp-badge" title="特殊効果カードを持っている（種類は伏せる）" aria-label="特殊効果カードあり" />
         )}
         {g.dealer === seat && <span className="dealer" aria-label="親">親</span>}
-        <Chips n={res ? res.stacks[seat]! : sv.stack} />
+        <span data-chips={seat}>
+          <CountChips n={res ? res.stacks[seat]! : sv.stack} delay={res ? PAYOUT_DELAY + 0.5 : 0} />
+        </span>
         {tags.map((t) => (
           <span key={t} className={`tag${t.startsWith('AI') ? ' ai' : t.startsWith('追加') ? ' kin' : ''}`}>
             {t}
@@ -484,7 +510,7 @@ function SeatPanel({ g, seat, sv, name, side, swapDone, odds }: { g: GameView; s
           sv.sets.map((pair, si) => (
             <div key={si} className={`pair${bestSetIdx === si && score !== undefined ? ' best' : ''}`}>
               {pair.map((k) => (
-                <Card key={k} card={sv.cards[k] ?? null} faceUp={sv.cards[k] !== null} width={sv.cards.length > 9 ? SEAT_CARD - 16 : sv.cards.length > 7 ? SEAT_CARD - 8 : SEAT_CARD} win={!!winner && bestSetIdx === si} />
+                <Card key={k} card={sv.cards[k] ?? null} faceUp={sv.cards[k] !== null} width={sv.cards.length > 9 ? SEAT_CARD - 16 : sv.cards.length > 7 ? SEAT_CARD - 8 : SEAT_CARD} win={!!winner && bestSetIdx === si && sv.cards[k] != null && !!used?.has(sv.cards[k]!)} />
               ))}
             </div>
           ))
@@ -515,7 +541,7 @@ function SeatPanel({ g, seat, sv, name, side, swapDone, odds }: { g: GameView; s
           )}
         </AnimatePresence>
         {res && swapDone && (
-          <motion.span className={`delta${res.delta[seat]! >= 0 ? ' plus' : ' minus'}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0, transition: { delay: 0.8 } }}>
+          <motion.span className={`delta${res.delta[seat]! >= 0 ? ' plus' : ' minus'}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0, transition: { delay: PAYOUT_DELAY + 0.4 } }}>
             {signed(res.delta[seat]!)}
           </motion.span>
         )}
@@ -537,6 +563,7 @@ function NutOverlay({ g }: { g: GameView }) {
     <AnimatePresence>
       {show && (
         <motion.div className="nut" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+          <GoldLeaf />
           <motion.span className="seal kin nut-seal" initial={{ scale: 3, rotate: -20 }} animate={{ scale: 1, rotate: -6 }} transition={{ type: 'spring', stiffness: 260, damping: 14 }}>
             ナッツ
           </motion.span>
@@ -551,26 +578,63 @@ function NutOverlay({ g }: { g: GameView }) {
 
 function Finished({ room, s, navigate }: { room: Room; s: RoomView; navigate: (p: string) => void }) {
   const ranked = useMemo(() => (s.ranking ?? []).map((id) => s.players.find((p) => p.id === id)!).filter(Boolean), [s]);
+  const hi = useMemo(() => matchHighlights(s.history), [s.history]);
+  const name = (id: string) => s.players.find((p) => p.id === id)?.name ?? '？';
+  const n = ranked.length;
+  /** 最下位から 1 位の順に発表する */
+  const rowDelay = (i: number) => 0.4 + (n - 1 - i) * 0.6 + (i === 0 ? 0.4 : 0);
+  useEffect(() => {
+    play([...ranked.slice(1).map((_, k) => ({ name: 'stamp' as const, delay: rowDelay(k + 1), n: 1 })), { name: 'final' as const, delay: rowDelay(0) }]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const later = { initial: { opacity: 0 }, animate: { opacity: 1, transition: { delay: rowDelay(0) + 1.2 } } };
   return (
     <div className="finished">
+      <GoldLeaf />
       <h1 className="wordmark small">最終結果</h1>
       <ol className="final-list">
         {ranked.map((p, i) => (
-          <motion.li key={p.id} initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0, transition: { delay: 0.3 + (ranked.length - i) * 0.5 } }}>
+          <motion.li key={p.id} className={i === 0 ? 'first' : ''} initial={{ opacity: 0, scale: i === 0 ? 1.25 : 1, x: i === 0 ? 0 : -20 }} animate={{ opacity: 1, scale: 1, x: 0, transition: { delay: rowDelay(i), type: 'spring', stiffness: 260, damping: 20 } }}>
             <span className={`seal${i === 0 ? ' kin' : ''}`} style={{ '--i': i } as CSSProperties}>
               {i + 1}位
             </span>
             <span className="final-name">{p.name}</span>
+            <span className="final-wins">{hi.wins[p.id] ?? 0} 勝</span>
             <Chips n={p.chips} />
           </motion.li>
         ))}
       </ol>
+      {hi.biggest && (
+        <motion.dl className="final-notes" {...later}>
+          <div>
+            <dt>一番大きな勝ち</dt>
+            <dd>
+              {name(hi.biggest.id)} <b>{signed(hi.biggest.delta)}</b>
+            </dd>
+          </div>
+          {hi.bestHand && (
+            <div>
+              <dt>一番強い役で勝った</dt>
+              <dd>
+                {name(hi.bestHand.id)} <b>{CATEGORY_NAMES[hi.bestHand.category]}</b>
+              </dd>
+            </div>
+          )}
+          {hi.comeback && (
+            <div>
+              <dt>チャレンジで逆転</dt>
+              <dd>
+                {name(hi.comeback.id)} <b>{hi.comeback.count} 回</b>
+              </dd>
+            </div>
+          )}
+        </motion.dl>
+      )}
       <p className="muted">{s.history.length} ゲーム遊びました</p>
       {s.refund && Object.keys(s.refund).length > 0 && (
         <p className="muted">
           受け取る人がいなかった持ち越しポットは、払った人へ返しました（
           {Object.entries(s.refund)
-            .map(([id, v]) => `${s.players.find((p) => p.id === id)?.name ?? '?'} ${v}`)
+            .map(([id, v]) => `${name(id)} ${v}`)
             .join('、')}
           ）
         </p>

@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useCountdown, type Room } from '../net.ts';
+import { play } from '../sound.ts';
 
 /** 残り時間のゲージ。持ち時間のときだけ出す */
 export function Gauge({ room }: { room: Room }) {
@@ -41,17 +42,22 @@ export function HoldButton({
   const [p, setP] = useState(0);
   const raf = useRef(0);
   const start = useRef(0);
+  const hush = useRef<() => void>(() => {});
   const stop = () => {
     cancelAnimationFrame(raf.current);
+    hush.current();
     setP(0);
   };
   const begin = () => {
     if (disabled) return;
     start.current = performance.now();
+    hush.current = play({ name: 'charge', dur: ms / 1000 });
     const tick = () => {
       const v = Math.min(1, (performance.now() - start.current) / ms);
       setP(v);
       if (v >= 1) {
+        hush.current();
+        play('commit');
         onDone();
         setTimeout(() => setP(0), 150);
         return;
