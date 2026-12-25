@@ -1,63 +1,74 @@
 // テーブルの演出の部品。テーブル（iPad）と、テーブルなしで遊ぶときのスマホで使う
 import { motion } from 'motion/react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Card as CardT, GameView } from '@unpoker/core';
 import { Card } from './Card.tsx';
 import { rouletteSchedule, ROULETTE_SPIN_MS } from '../game.ts';
 import type { Room, RoomView } from '../net.ts';
-import { noSfx, setSoundOn, sfx as allSfx, soundOn } from '../sound.ts';
+import { boardFlipDelay, countdownTicks, tableCues, tableSnap, type TableSnap } from '../cues.ts';
+import { nextVolume, play, setVolume, soundBlocked, subscribeSound, volume, type Cue, type SfxName, type Volume } from '../sound.ts';
 import './shared.css';
 
-/** 効果音のオン・オフ（端末ごとに覚える） */
-export function SoundButton() {
-  const [on, setOn] = useState(soundOn());
+/** 音量と、音を出せる状態か（画面に触れるまでは出せない） */
+function useSound() {
+  const vol = useSyncExternalStore(subscribeSound, volume);
+  const blocked = useSyncExternalStore(subscribeSound, soundBlocked);
+  return { vol, blocked };
+}
+
+const VOLUME_LABEL: Record<Volume, string> = { big: '大', small: '小', off: 'なし' };
+
+/** 音量（大 → 小 → なし）。端末ごとに覚える。compact はスマホの見出し用（絵だけ） */
+export function SoundButton({ compact }: { compact?: boolean }) {
+  const { vol, blocked } = useSound();
+  const waiting = blocked && vol !== 'off';
+  const text = waiting ? 'タップで音を出す' : `音 ${VOLUME_LABEL[vol]}`;
   return (
     <button
       type="button"
-      className={`pause-btn${on ? '' : ' on'}`}
-      aria-pressed={!on}
+      className={`${compact ? 'sound-btn' : 'pause-btn'}${waiting ? ' waiting' : ''}`}
+      aria-label={waiting ? 'タップで音を出す' : `音量: ${VOLUME_LABEL[vol]}（押すと変わります）`}
       onClick={() => {
-        setSoundOn(!on);
-        setOn(!on);
-        if (!on) allSfx.stamp();
+        // 音が止まっていたら、この操作で起きる。音量は変えない
+        if (waiting) return void setTimeout(() => play('stamp'), 60);
+        const next = nextVolume(vol);
+        setVolume(next);
+        if (next !== 'off') setTimeout(() => play('stamp'), 40);
       }}
     >
-      {on ? '音 あり' : '音 なし'}
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor" stroke="none" />
+        {vol === 'off' ? <path d="M16 9.5l5 5m0-5l-5 5" /> : <path d="M15.5 9.5a4 4 0 0 1 0 5" />}
+        {vol === 'big' && <path d="M18 7a8 8 0 0 1 0 10" />}
+      </svg>
+      {!compact && <span>{text}</span>}
     </button>
   );
 }
 
-/** テーブルの効果音: 状態の変化に合わせて鳴らす（演出の時間に揃える） */
-/** sound が false なら鳴らさない（テーブルなしのとき、親機以外のスマホ） */
+/** テーブルの効果音。sound が false なら鳴らさない（テーブルなしのとき、親機以外のスマホ） */
 export function useTableSounds(s: RoomView, g: GameView, sound = true) {
-  const sfx = sound ? allSfx : noSfx;
-  const prev = useRef<{ gameNo: number; phase: string; revealed: number; declarers: number; joiners: number } | null>(null);
+  const prev = useRef<TableSnap | null>(null);
   useEffect(() => {
-    const cur = {
-      gameNo: s.gameNo,
-      phase: g.phase,
-      revealed: g.seats.reduce((a, x) => a + x.revealed.length, 0),
-      declarers: g.challenge?.declarers.length ?? 0,
-      joiners: g.challenge?.joiners.length ?? 0,
-    };
-    const p = prev.current;
+    const cur = tableSnap(s, g);
+    const cues = tableCues(prev.current, cur, g);
     prev.current = cur;
-    if (!p) return; // 開いた直後（途中から開いた場合）は鳴らさない
-    if (p.gameNo !== cur.gameNo) {
-      for (let i = 0; i < 5; i++) sfx.flip(i * 0.09); // 配る
-      return;
-    }
-    if (cur.phase !== p.phase) {
-      if (cur.phase === 'boardReveal') g.seats.forEach((_, k) => sfx.flip(0.4 + k * 1.1));
-      if (cur.phase === 'ranking') g.seats.forEach((_, i) => sfx.stamp(stampDelay(g, i)));
-      if (cur.phase === 'result') {
-        sfx.win(0.2);
-        if (g.result?.nut) sfx.nut(1.1);
-      }
-    }
-    if (cur.revealed > p.revealed) sfx.flip();
-    if (cur.declarers > p.declarers) sfx.challenge();
+    if (sound) play(cues);
   });
+}
+
+/** 残り 5 秒からの合図。on のとき（操作を待っている間）だけ */
+export function useCountdownSound(room: Room, on: boolean) {
+  const s = room.state;
+  const deadline = on && s?.deadlineIsTimeout && !s.paused ? s.deadline : null;
+  const total = s?.deadlineMs ?? 0;
+  const offset = useRef(room.clockOffset);
+  offset.current = room.clockOffset;
+  useEffect(() => {
+    if (deadline === null) return;
+    const ts = countdownTicks(deadline - (Date.now() + offset.current), total).map(({ inMs, n }) => setTimeout(() => play({ name: 'count', n }), inMs));
+    return () => ts.forEach(clearTimeout);
+  }, [deadline, total]);
 }
 
 export function PauseButton({ room, s }: { room: Room; s: RoomView }) {
@@ -68,17 +79,10 @@ export function PauseButton({ room, s }: { room: Room; s: RoomView }) {
   );
 }
 
-/** 仮順位は最下位から順に押印し、1 位は最後（ux.md 3 章） */
-export function stampDelay(g: GameView, seat: number): number {
-  const p = g.provisional!;
-  const order = [...p.scores.keys()].sort((a, b) => p.scores[a]! - p.scores[b]!);
-  return 0.3 + order.indexOf(seat) * 0.9;
-}
-
 export const BOARD_W = 92;
 
-/** under: 札の下に添える表示（チャレンジ中の勝ち筋など） */
-export function Board({ g, swap, width = BOARD_W, under }: { g: GameView; swap: SwapAnim; width?: number; under?: (k: number) => ReactNode }) {
+/** under: 札の下に添える表示（チャレンジ中の勝ち筋など）。used: 勝った役に使われた札（結果で光らせ、ほかは沈める） */
+export function Board({ g, swap, width = BOARD_W, under, used }: { g: GameView; swap: SwapAnim; width?: number; under?: (k: number) => ReactNode; used?: Set<CardT> }) {
   const initialCount = g.boardOwners.filter((o) => o === null).length;
   const slots = 5;
   return (
@@ -89,7 +93,7 @@ export function Board({ g, swap, width = BOARD_W, under }: { g: GameView; swap: 
         const isSwapTarget = g.challenge?.swap?.index === k;
         if (isSwapTarget && !swap.done) card = g.challenge!.swap!.removed;
         // 場札公開: 伏せ札を 1 枚ずつ間を置いてめくる
-        const delay = g.phase === 'boardReveal' && k >= initialCount ? 0.4 + (k - initialCount) * 1.1 : 0;
+        const delay = g.phase === 'boardReveal' && k >= initialCount ? boardFlipDelay(k - initialCount) : 0;
         return (
           <div className="board-slot" key={k}>
             {exists ? (
@@ -109,7 +113,8 @@ export function Board({ g, swap, width = BOARD_W, under }: { g: GameView; swap: 
                   faceUp={card !== null && (!isSwapTarget || !swap.done || swap.revealNew)}
                   width={width}
                   delay={delay}
-                  win={g.phase === 'result'}
+                  win={g.phase === 'result' && card !== null && (used?.has(card) ?? false)}
+                  dim={g.phase === 'result' && card !== null && used !== undefined && !used.has(card)}
                 />
               </motion.div>
             ) : (
@@ -166,7 +171,7 @@ export function useChallengeBanner(g: GameView, gameNo: number): boolean {
 }
 
 export function useSwapAnimation(g: GameView, gameNo: number, sound = true): SwapAnim {
-  const sfx = sound ? allSfx : noSfx;
+  const sfx = (c: Cue | SfxName | Cue[]) => void (sound && play(c));
   const ch = g.challenge;
   const target = ch?.swap?.index ?? null;
   const roulette = ch ? (ch.roulette ?? (ch.swap ? 'stopped' : 'ready')) : null;
@@ -195,8 +200,8 @@ export function useSwapAnimation(g: GameView, gameNo: number, sound = true): Swa
       pos.current = (pos.current + 1) % 5;
       const p = pos.current;
       setSt((s) => ({ ...s, highlight: p }));
-      sfx.tick();
-      if (p === 0) sfx.beat();
+      sfx({ name: 'tick', pan: (pos.current - 2) / 2 });
+      if (p === 0) sfx('beat');
     }, ROULETTE_SPIN_MS);
     return () => clearInterval(iv);
   }, [g.phase, roulette, st.intro]);
@@ -218,23 +223,21 @@ export function useSwapAnimation(g: GameView, gameNo: number, sound = true): Swa
     const at = (ms: number, f: () => void) => timers.push(setTimeout(f, ms));
     const ticks = rouletteSchedule(target, 5, 2, pos.current, ROULETTE_SPIN_MS);
     const end = ticks[ticks.length - 1]!.at;
-    sfx.drumroll(end / 1000);
+    sfx({ name: 'drumroll', dur: end / 1000 });
     for (const tk of ticks)
       at(tk.at, () => {
         pos.current = tk.index;
         setSt((p) => ({ ...p, highlight: tk.index }));
-        sfx.tick();
+        sfx({ name: 'tick', pan: (pos.current - 2) / 2 });
       });
     at(end + 500, () => {
       setSt((p) => ({ ...p, burning: true }));
-      sfx.don();
-      sfx.swap(0.05);
+      sfx(['don', 'burn'].map((name, i) => ({ name: name as SfxName, delay: i * 0.05 })));
     });
     at(end + 1250, () => setSt({ ...idle, done: true }));
     at(end + 1450, () => {
       setSt((p) => ({ ...p, revealNew: true }));
-      sfx.flip();
-      sfx.kan(0.15);
+      sfx([{ name: 'flip' }, { name: 'kan', delay: 0.15 }]);
     });
     return () => {
       timers.forEach(clearTimeout);

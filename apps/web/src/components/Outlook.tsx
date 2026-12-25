@@ -121,6 +121,25 @@ export function OutlookGroups({
   );
 }
 
+/**
+ * スマホの 1 枚分。幅が無いので、自分の見込みと、一番勝ちそうな人だけを出す。
+ * 名前は席の色の点で示す（色と名前の対応は、下の顔ぶれの一覧に出る）
+ */
+function PhoneSlot({ o, k, name, you }: { o: ChallengeOutlook; k: number; name: (i: number) => string; you: number | null }) {
+  const win = o.byIndex[k]!.win;
+  const top = [...o.candidates].sort((a, b) => (win[b] ?? 0) - (win[a] ?? 0) || a - b)[0]!;
+  const p = you !== null ? (win[you] ?? 0) : null;
+  return (
+    <div className="ol-mini" aria-label={`この札が消えたら、${p !== null ? `あなた ${pct(p)}、` : ''}一番は ${top === you ? 'あなた' : name(top)} ${pct(win[top] ?? 0)}`}>
+      {p !== null && <b className={top === you ? 'lead' : ''}>{pct(p)}</b>}
+      <span className={seatClass(top)}>
+        <i aria-hidden="true" />
+        {top === you ? 'あなた' : pct(win[top] ?? 0)}
+      </span>
+    </div>
+  );
+}
+
 /** スマホ用: 自分の見込みを中心に、短く */
 export function PhoneOutlook({ g, swap, name, board, showCards = true }: { g: GameView; swap: SwapAnim; name: (i: number) => string; board: CardT[]; showCards?: boolean }) {
   const stage = outlookStage(g, swap);
@@ -133,18 +152,22 @@ export function PhoneOutlook({ g, swap, name, board, showCards = true }: { g: Ga
     return (
       <section className="ol-phone" aria-label="勝ち筋">
         {p !== null ? (
-          <p className="ol-big">
-            このチャレンジで、あなたが最後に勝つ見込み <b>{pct(p)}</b>
-            <small>（{tenTimes(p)}。どの札が消えるかは運次第）</small>
+          <p className="ol-big row">
+            <span>
+              このチャレンジで、あなたが最後に勝つ見込み
+              <small>{tenTimes(p)}。どの札が消えるかは運次第</small>
+            </span>
+            <b>{pct(p)}</b>
           </p>
         ) : (
           <p className="ol-big">どの札が消えると誰が勝つか</p>
         )}
+        <p className="ol-key">この札が消えたら {mine && '上: あなたが勝つ見込み ／ '}{mine ? '下' : ''}{mine ? ': ' : '→ '}一番勝ちそうな人</p>
         <div className="ol-phone-slots">
           {o.byIndex.map((x) => (
             <div key={x.index} className={`ol-phone-slot${swap.highlight === x.index ? ' lit' : ''}`}>
               {showCards && board[x.index] !== undefined && <Card card={board[x.index]!} faceUp width={44} />}
-              <SlotOdds o={o} k={x.index} name={name} you={you} />
+              <PhoneSlot o={o} k={x.index} name={name} you={mine ? you : null} />
             </div>
           ))}
         </div>
@@ -156,9 +179,12 @@ export function PhoneOutlook({ g, swap, name, board, showCards = true }: { g: Ga
   return (
     <section className="ol-phone" aria-label="勝ち筋">
       {p !== null && stage === 'after' && (
-        <p className="ol-big">
-          次にめくる札で、あなたが勝つ見込み <b>{pct(p)}</b>
-          <small>（{tenTimes(p)}）</small>
+        <p className="ol-big row">
+          <span>
+            次にめくる札で、あなたが勝つ見込み
+            <small>{tenTimes(p)}</small>
+          </span>
+          <b>{pct(p)}</b>
         </p>
       )}
       <OutlookGroups o={o} name={name} you={you} added={g.challenge?.swap?.added ?? null} stage={stage} />

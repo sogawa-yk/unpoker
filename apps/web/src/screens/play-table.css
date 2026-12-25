@@ -180,3 +180,16 @@
   font-weight: 700;
   text-align: left;
 }
+
+/* 配置中は札が無いので、ほかの人の様子を横に並べて短くする */
+.strip.brief {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+.strip.brief .strip-row {
+  grid-template-columns: 1fr;
+}
+.strip.brief .strip-status {
+  grid-column: 1;
+  grid-row: 2;
+  text-align: left;
+}

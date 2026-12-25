@@ -74,6 +74,8 @@ export function AdvicePanel({
       </section>
     );
   }
+  // 最終ゲームでは相談できない。押せないボタンで場所を取らず、理由だけを添える
+  if (!g.extraPeeks) return <p className="paid-note">最終ゲームなので、AI には相談できません</p>;
   const challenge = topic === 'declare' || topic === 'join';
   const fee = challenge ? g.advicePrice.challenge : g.advicePrice.placement;
   const w = walletOf(me);

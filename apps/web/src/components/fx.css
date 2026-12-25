@@ -1,0 +1,48 @@
+/* 小判の移動 */
+.coin-layer,
+.leaf-layer {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 12;
+}
+.coin.fly {
+  position: absolute;
+  left: -11px;
+  top: -11px;
+  width: 22px;
+  height: 22px;
+  box-shadow:
+    0 0 0 1px #8a6a1c,
+    0 3px 8px rgb(0 0 0 / 0.45);
+}
+
+/* 金箔 */
+.leaf-layer {
+  z-index: 0;
+}
+.leaf-layer i {
+  position: absolute;
+  top: -24px;
+  background: linear-gradient(135deg, var(--kin-hi), var(--kin) 60%, #8a6a1c);
+  clip-path: polygon(12% 0, 100% 18%, 82% 100%, 0 74%);
+  opacity: 0;
+  animation: leaf-fall linear infinite;
+}
+@keyframes leaf-fall {
+  0% {
+    transform: translate3d(0, 0, 0) rotate3d(1, 1, 0, 0deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: 0.9;
+  }
+  85% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate3d(var(--drift), 105vh, 0) rotate3d(1, 1, 0.3, 900deg);
+    opacity: 0;
+  }
+}

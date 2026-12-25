@@ -86,3 +86,34 @@
   border-radius: 14px;
   box-shadow: 0 0 0 4px #050a16;
 }
+
+/* 効果音の試し聴き */
+.dev-sounds {
+  position: fixed;
+  inset: 0;
+  overflow-y: auto;
+  padding: 24px max(16px, calc(50% - 400px));
+}
+.dev-sounds header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.dev-sounds h1,
+.dev-sounds h2 {
+  font-family: var(--mincho);
+  color: var(--kinari);
+}
+.dev-sounds h2 {
+  margin: 20px 0 8px;
+  font-size: 18px;
+}
+.dev-sounds section div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dev-sounds .btn {
+  padding: 0.6em 1.1em;
+  font-size: 14px;
+}

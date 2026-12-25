@@ -7,7 +7,7 @@ import { Card } from '../components/Card.tsx';
 import { Chips, signed } from '../components/bits.tsx';
 import { RuleSettings, useJoinQr } from '../components/RoomSettings.tsx';
 import './play-table.css';
-import { Board, PauseButton, SoundButton, useSwapAnimation, useTableSounds } from '../components/TableBits.tsx';
+import { Board, PauseButton, useSwapAnimation, useTableSounds } from '../components/TableBits.tsx';
 import { provisionalRank, revealOdds } from '../game.ts';
 import { useRoom, type Room, type RoomView } from '../net.ts';
 
@@ -80,13 +80,12 @@ export function HostControls({ room, s, g }: { room: Room; s: RoomView; g: GameV
   return (
     <div className="host-ctrl">
       {s.config.timeLimit !== false && g?.phase !== 'result' && <PauseButton room={room} s={s} />}
-      <SoundButton />
     </div>
   );
 }
 
 /** 卓の様子: ほかの人のめくれた札と、今の状況。テーブルの席の代わり */
-export function TableStrip({ s, g }: { s: RoomView; g: GameView }) {
+export function TableStrip({ s, g, folded }: { s: RoomView; g: GameView; folded?: boolean }) {
   const t = useTableless();
   // テーブルの効果音は親機だけで鳴らす（全員のスマホで鳴ると重なる）
   useTableSounds(s, g, t.isHost);
@@ -99,8 +98,10 @@ export function TableStrip({ s, g }: { s: RoomView; g: GameView }) {
     return g.seats.map((x) => revealOdds(x, g.board, visible, 200));
   }, [visibleKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const name = (i: number) => s.players.find((p) => p.id === g.seats[i]?.id)?.name ?? '？';
+  // 畳んでいる間も、上の効果音は鳴らし続ける
+  if (folded) return null;
   return (
-    <section className="strip" aria-label="ほかの人の札">
+    <section className={`strip${g.phase === 'placement' ? ' brief' : ''}`} aria-label="ほかの人の札">
       {g.seats.map((sv, i) =>
         i === g.you ? null : (
           <div className={`strip-row${g.phase === 'reveal' && g.revealTurn === i ? ' turn' : ''}`} key={sv.id}>

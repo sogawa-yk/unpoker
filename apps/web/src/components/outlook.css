@@ -181,3 +181,48 @@
 .ol-phone-slot.lit {
   box-shadow: 0 0 0 2px var(--kin);
 }
+
+.ol-key {
+  margin: 0;
+  font-size: 11px;
+  color: var(--hakuai);
+}
+.ol-mini {
+  display: grid;
+  justify-items: center;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.ol-mini b {
+  font-size: 17px;
+  color: var(--kinari);
+}
+.ol-mini b.lead {
+  color: var(--kin-hi);
+}
+.ol-mini span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--hakuai);
+}
+.ol-mini i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--seat);
+}
+
+.ol-big.row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 12px;
+}
+.ol-big.row b {
+  font-size: 34px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}

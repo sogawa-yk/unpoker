@@ -1,5 +1,6 @@
 // 通しテスト: iPad（テーブル）1 台とスマホ 3〜4 台で、ロビーから最終結果まで流す。
 // スマホは ?bot=1 の自動操作で動かし、テーブルの画面は人が触るのと同じようにクリックする。
+import { quiet } from './quiet.ts';
 import { devices, expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 
 const TABLE = devices['iPad Pro 11 landscape'];
@@ -21,6 +22,7 @@ async function open(browser: Browser, device: (typeof devices)[string], path: st
   // browserName は設定で webkit に固定しているので、端末の defaultBrowserType は外す
   const { defaultBrowserType: _, ...opts } = device;
   const ctx = await browser.newContext(opts);
+  await quiet(ctx);
   opened.push(ctx);
   const page = await ctx.newPage();
   const errors: string[] = [];
@@ -70,7 +72,14 @@ async function playToEnd(table: Page, games: number) {
     if (phase) seen.add(phase);
     if (await table.locator('.betting').isVisible()) seen.add('betting');
     const next = table.getByRole('button', { name: /次のゲームへ|最終結果を見る/ });
-    if (await next.isVisible()) await next.click().catch(() => {});
+    if (await next.isVisible()) {
+      // 結果では、チャレンジの有無に関係なく、全員の増減と勝者の印が出ている
+      if (phase === 'result') {
+        await expect(table.locator('.delta')).toHaveCount(await table.locator('.seat').count());
+        await expect(table.locator('.seat.winner .seal').first()).toContainText('勝');
+      }
+      await next.click().catch(() => {});
+    }
     await table.waitForTimeout(500);
   }
   throw new Error(`最終結果に届かない（通ったフェーズ: ${[...seen].join(', ')}）`);
@@ -90,6 +99,9 @@ test('ボット 4 人で 2 ゲーム遊び、最終結果まで進む（固定�
 
   await expect(table.page.locator('.final-list li')).toHaveCount(4);
   await expect(table.page.getByText('2 ゲーム遊びました')).toBeVisible();
+  // 対局の見どころと、手元の順位（テーブルの発表の後に出る）
+  await expect(table.page.getByText('一番大きな勝ち')).toBeVisible();
+  await expect(phones[0]!.page.locator('.final-mini li')).toHaveCount(4);
   for (const ph of phones) await expect(ph.page.locator('.ply')).not.toContainText('卓につく');
   // 同じメンバーで次の対局: 待機中に戻り、全員がそのまま卓についている
   await table.page.getByRole('button', { name: '同じメンバーで次の対局' }).click();
@@ -166,6 +178,19 @@ test('人がコードを入れて参加し、途中で読み込み直しても�
   await expect(table.page.locator('[data-phase="placement"]')).toBeVisible();
   await expect(human.page.locator('.paid-pill', { hasText: 'クレジット' })).toContainText('100');
 
+  // 自分の番だと分かる印が付き、操作のボタンは画面の中に収まっている
+  await expect(human.page.locator('[data-turn="placement"]')).toBeVisible();
+  for (let k = 0; k < 3; k++) await human.page.getByRole('button', { name: 'めくる', exact: true }).first().click();
+  await expect(human.page.getByRole('button', { name: 'この札を場に出す' })).toBeInViewport({ ratio: 1 });
+
+  // 音量は押すたびに 大 → 小 → なし と変わり、読み込み直しても覚えている
+  const sound = table.page.getByRole('button', { name: /^音量: / });
+  await expect(sound).toHaveText('音 大');
+  await sound.click();
+  await expect(sound).toHaveText('音 小');
+  await sound.click();
+  await expect(sound).toHaveText('音 なし');
+
   // 持ち時間を止めて、また動かせる
   await table.page.getByRole('button', { name: /持ち時間を止める/ }).click();
   await expect(table.page.getByRole('button', { name: /持ち時間を再開/ })).toBeVisible();
@@ -178,6 +203,7 @@ test('人がコードを入れて参加し、途中で読み込み直しても�
   await expect(human.page.locator('.ply')).not.toContainText('つないでいます');
   await table.page.reload();
   await expect(table.page.locator('[data-phase]')).toBeVisible();
+  await expect(sound).toHaveText('音 なし');
 
   // ボットのスマホを読み込み直しても、同じ席に戻る（名前が増えない）
   await others[0]!.page.reload();
@@ -228,6 +254,7 @@ test('スマホが裏に回って戻ると、つなぎ直して前のゲーム�
   // 調べるスマホ: 接続を横取りして、「つながっているのに何も届かない」状態（iOS が裏で通信を止めた後）を作れるようにする
   const { defaultBrowserType: _, ...opts } = PHONE;
   const ctx = await browser.newContext(opts);
+  await quiet(ctx);
   opened.push(ctx);
   const phone = await ctx.newPage();
   const errors: string[] = [];
